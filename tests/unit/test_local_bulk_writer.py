@@ -577,6 +577,58 @@ class TestLocalBulkWriter:
         assert vector == expected_vector
         assert all(isinstance(value, float) for value in vector)
 
+    @pytest.mark.parametrize(
+        "file_type",
+        [
+            pytest.param(BulkFileType.JSON, id="json"),
+            pytest.param(BulkFileType.CSV, id="csv"),
+            pytest.param(BulkFileType.PARQUET, id="parquet"),
+        ],
+    )
+    def test_append_row_accepts_int_for_float_fields(self, temp_dir, file_type):
+        schema = CollectionSchema(
+            fields=[
+                FieldSchema(name="id", dtype=DataType.INT64, is_primary=True),
+                FieldSchema(name="price", dtype=DataType.FLOAT),
+                FieldSchema(name="score", dtype=DataType.DOUBLE),
+                FieldSchema(
+                    name="weights",
+                    dtype=DataType.ARRAY,
+                    element_type=DataType.FLOAT,
+                    max_capacity=4,
+                ),
+            ]
+        )
+        writer = LocalBulkWriter(
+            schema=schema, local_path=temp_dir, chunk_size=128 * MB, file_type=file_type
+        )
+
+        writer.append_row({"id": 1, "price": 10, "score": np.int64(3), "weights": [1, 2.5]})
+
+        files = writer._buffer.persist(str(Path(temp_dir) / "out"))
+        assert files
+        if file_type == BulkFileType.PARQUET:
+            table = pq.read_table(files[0])
+            assert table.column("price").to_pylist() == [10.0]
+            assert table.column("score").to_pylist() == [3.0]
+            assert table.column("weights").to_pylist() == [[1.0, 2.5]]
+
+    @pytest.mark.parametrize("field", ["price", "score"])
+    def test_append_row_rejects_bool_for_float_fields(self, temp_dir, field):
+        schema = CollectionSchema(
+            fields=[
+                FieldSchema(name="id", dtype=DataType.INT64, is_primary=True),
+                FieldSchema(name="price", dtype=DataType.FLOAT),
+                FieldSchema(name="score", dtype=DataType.DOUBLE),
+            ]
+        )
+        writer = LocalBulkWriter(
+            schema=schema, local_path=temp_dir, chunk_size=128 * MB, file_type=BulkFileType.JSON
+        )
+
+        with pytest.raises(MilvusException, match="Illegal scalar value"):
+            writer.append_row({"id": 1, "price": 1.0, "score": 1.0, field: True})
+
     def test_append_row_text_rejects_non_string(self, temp_dir):
         schema = CollectionSchema(
             fields=[
